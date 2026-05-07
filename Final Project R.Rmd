@@ -1,0 +1,1107 @@
+---
+title: "Final Project"
+author: "Angela Rodriguez"
+date: "2026-05-6"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Crop Recommendation Analysis Using R and Precision Agriculture Data
+
+
+## Introduction 
+
+Precision agriculture has become an essential tool for farmers, enabling them to make data-driven decisions that enhance crop productivity. This dataset is ideal for exploring and analyzing environmental, soil, and regional conditions to better understand how these factors influence agricultural decisions.
+
+
+## Main Objective
+
+Analyze how environmental, agronomic, and geographic factors influence crop recommendations using precision agriculture data.
+Specific Objectives
+
+## Specific Objectives
+
+1. Identify patterns among climate, soil, nutrient, and geographic variables that are associated with different crop recommendations.
+
+2. Compare key factors such as temperature, precipitation, soil pH, and nitrogen levels to determine how they differ between selected crops.
+
+3. Evaluate whether crop recommendations are explained by one single variable or by the combination of multiple factors, including climate, soil conditions, nutrients, season, region, and previous crop.
+
+
+## Dataset 
+
+The dataset used in this project was downloaded from Kaggle (https://www.kaggle.com/datasets/miadul/precision-agriculture-crop-selection-dataset). This dataset provides a structured representation of key factors, including soil nutrients and climate variables, making it suitable for statistical analysis and exploration in the context of precision agriculture. It includes approximately 10.000 observations (rows) and 20 variables (columns). 
+
+
+
+## 1. Load libraries and data  
+
+### Load Libraries 
+
+```{r, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(janitor)
+library(forcats)
+library(randomForest)
+library(dplyr)
+library(ggplot2)
+library(ggalluvial)
+library(scales)
+```
+
+### Import Data
+
+```{r}
+data <- read_csv("Data_Set/crop_remmendation_dataset.csv")
+```
+
+### Preview Data
+
+```{r}
+head(data)
+glimpse(data)
+summary(data)
+```
+
+
+## 2. Data Cleaning 
+
+### Missing Values. 
+
+```{r}
+colSums(is.na(data))
+```
+
+After checking for missing values across all columns, no missing data was found in the dataset. This indicates that the dataset is complete and does not require imputation or removal of observations, enabling a more reliable analysis.
+
+
+### Incorrect data types
+
+```{r}
+glimpse(data)
+```
+The categorical variables in the dataset are currently stored as character (<chr>) data types. These variables will be converted into factors to ensure that R correctly interprets them as categorical rather than plain text. This transformation will improve the accuracy of statistical analyses, enhance data visualization, and ensure proper handling of categorical variables in future modeling.
+
+
+### Translate the "season" variable. 
+
+```{r}
+data <- data %>%
+  mutate(
+    Season = case_when(
+      Season == "Kharif" ~ "Raining Season",
+      Season == "Rabi" ~ "Short Winter",
+      Season == "Zaid" ~ "Short Summer",
+      TRUE ~ Season
+    )
+  )
+```
+
+The "Season" variable contains values based on a regional agricultural classification that includes terms such as Kharif, Rabi, and Zaid; these terms may not be easily understood by a broader audience. To enhance clarity and interpretability, these categories will be translated into more generally recognizable terms.
+
+
+### Converting categorical variables to factors
+
+```{r}
+data <- data %>%
+  mutate(
+    Soil_Type = as.factor(Soil_Type),
+    Region = as.factor(Region),
+    Season = as.factor(Season),
+    Irrigation_Type = as.factor(Irrigation_Type),
+    Previous_Crop = as.factor(Previous_Crop),
+    Recommended_Crop = as.factor(Recommended_Crop)
+  )
+```
+
+
+### Outlier
+
+```{r}
+# Function to detect outliers
+detect_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  
+  lower <- Q1 - 1.5 * IQR
+  upper <- Q3 + 1.5 * IQR
+  
+  return(x < lower | x > upper)
+}
+
+# Count outliers in all numeric columns
+outliers_summary <- data %>%
+  select(where(is.numeric)) %>%
+  summarise_all(~ sum(detect_outliers(.)))
+
+outliers_summary
+```
+Outliers in all numerical variables were evaluated using the interquartile range (IQR). The results showed no significant outliers in the dataset.
+
+
+### Duplicates 
+
+```{r}
+sum(duplicated(data))
+```
+Duplicate rows were checked using the duplicated() function. The results indicated that no duplicate records were present in the dataset, confirming that all observations are unique and no further action was required.
+
+
+## Data Manipulation
+
+Data manipulation is important because it helps organize and prepare the dataset for analysis. By selecting relevant variables and transforming the data, it becomes easier to identify patterns and understand how different conditions influence crop recommendations.
+
+
+### Select relevant variables for the analysis (Selecting)
+
+Relevant variables were selected based on the objectives of the analysis. This step ensures that only variables related to environmental, agronomic, and geographic conditions are included, enabling a more focused and efficient analysis of factors influencing crop recommendations.
+
+```{r}
+analysis_data <- data %>%
+  select(
+    Recommended_Crop,
+    Temperature, Rainfall, Humidity, Sunlight_Hours,
+    Soil_pH, Soil_Moisture, Organic_Carbon, Electrical_Conductivity,
+    N, P, K,
+    Region, Altitude, Season
+  )
+```
+
+
+### Create categorical variables for Temperature, Soil Moisture, and Soil pH (Mutating)
+
+Temperature, soil moisture, and soil pH were categorized into meaningful levels to improve interpretability and facilitate analysis. These variables were selected because they are key agronomic factors that directly influence crop growth. By converting them into categories such as high, moderate, low, and acidic, neutral, or alkaline, it becomes easier to compare conditions across crops and identify patterns. This transformation enhances data visualization and simplifies the analysis while maintaining relevant information.
+
+```{r}
+analysis_data<- analysis_data %>%
+  mutate(
+    Temperature_Level = case_when(
+      Temperature >= 30 ~ "High",
+      Temperature >= 20 & Temperature < 30 ~ "Moderate",
+      TRUE ~ "Low"
+    ),
+    
+    Moisture_Level = case_when(
+      Soil_Moisture >= 60 ~ "High",
+      Soil_Moisture >= 30 & Soil_Moisture < 60 ~ "Moderate",
+      TRUE ~ "Low"
+    ),
+    
+    pH_Level = case_when(
+      Soil_pH < 6.5 ~ "Acidic",
+      Soil_pH >= 6.5 & Soil_pH <= 7.5 ~ "Neutral",
+      TRUE ~ "Alkaline"
+    )
+  )
+```
+
+
+### Filter data to keep only rows with valid crop recommendations (Filtering).
+
+The dataset was filtered to remove any observations with missing values in the recommended crop variable. This step ensures that the analysis is performed only on complete and valid data, improving the accuracy and reliability of the results. Although no missing values were found, this filtering step was included as a best practice in data preparation.
+
+```{r}
+analysis_data <- analysis_data %>%
+  filter(!is.na(Recommended_Crop))
+
+# Verify
+sum(is.na(analysis_data$Recommended_Crop))
+```
+### Average climate conditions by crop (Grouped Summary)
+
+A grouped summary was created to calculate the average climate conditions for each recommended crop. By grouping the data by crop and computing the mean values of temperature, rainfall, humidity, and sunlight, it becomes possible to identify the typical environmental conditions associated with each crop. This step is essential for understanding how climate factors influence crop recommendations
+
+
+```{r}
+climate_by_crop <- analysis_data %>%
+  group_by(Recommended_Crop) %>%
+  summarise(
+    avg_temperature = mean(Temperature, na.rm = TRUE),
+    avg_rainfall = mean(Rainfall, na.rm = TRUE),
+    avg_humidity = mean(Humidity, na.rm = TRUE),
+    avg_sunlight = mean(Sunlight_Hours, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(avg_rainfall))
+
+climate_by_crop
+```
+
+
+### Average soil and nutrient conditions by crop ( Grouped Summary).
+
+```{r}
+soil_nutrients_by_crop <- analysis_data %>%
+  group_by(Recommended_Crop) %>%
+  summarise(
+    avg_soil_pH = mean(Soil_pH, na.rm = TRUE),
+    avg_soil_moisture = mean(Soil_Moisture, na.rm = TRUE),
+    avg_organic_carbon = mean(Organic_Carbon, na.rm = TRUE),
+    avg_electrical_conductivity = mean(Electrical_Conductivity, na.rm = TRUE),
+    avg_N = mean(N, na.rm = TRUE),
+    avg_P = mean(P, na.rm = TRUE),
+    avg_K = mean(K, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(avg_soil_moisture))
+
+soil_nutrients_by_crop
+```
+
+
+
+### Crop count by region and season (Grouped Summary)
+
+```{r}
+crop_by_region_season <- analysis_data %>%
+  group_by(Region, Season, Recommended_Crop) %>%
+  summarise(
+    crop_count = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(Region, Season, desc(crop_count))
+
+crop_by_region_season
+```
+
+
+
+## Statistical Analysis
+
+### Summary
+
+```{r}
+crop_profiles <- analysis_data %>%
+  group_by(Recommended_Crop) %>%
+  summarise(
+    avg_rainfall = mean(Rainfall, na.rm = TRUE),
+    avg_temperature = mean(Temperature, na.rm = TRUE),
+    avg_soil_pH = mean(Soil_pH, na.rm = TRUE),
+    avg_N = mean(N, na.rm = TRUE),
+    avg_P = mean(P, na.rm = TRUE),
+    avg_K = mean(K, na.rm = TRUE),
+    avg_humidity = mean(Humidity, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+crop_profiles
+```
+
+This summary table shows the average environmental and soil conditions for each recommended crop. It helps identify general patterns, such as which crops are associated with higher rainfall, temperature, soil pH, and nutrient levels. This provides a statistical overview before analyzing the variables in more detail with visualizations.
+
+### Dataset
+
+This code created a new data set called `analysis_data` by selecting only the variables that are most relevant to the research question. These variables include crop recommendations, environmental factors, soil characteristics, nutrients, and regional conditions.
+
+```{r}
+analysis_data <- data %>%
+  select(
+    Recommended_Crop,
+    Temperature, Rainfall, Humidity, Sunlight_Hours,
+    Soil_pH, Soil_Moisture,
+    Organic_Carbon, Electrical_Conductivity,
+    N, P, K,
+    Region, Altitude, Season
+  )
+```
+
+
+
+### Percentage Distribution of Crops 
+
+```{r}
+
+ggplot(analysis_data, aes(x = fct_infreq(Recommended_Crop))) +
+  geom_bar(aes(y = after_stat(prop), group = 1), fill = "seagreen3") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Percentage Distribution of Crops",
+    x = "Crop",
+    y = "Percentage"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The chart shows the percentage distribution of crops in the dataset. Rice accounts for approximately 35–36% of the observations, making it the most dominant crop. Wheat follows at around 24–25%, indicating it is also well represented. Crops such as millet and sugarcane show moderate proportions, contributing approximately 12–13% and 9–10%, respectively.  Barley and potato each account for about 3–4%, while cotton represents roughly 3% of the dataset. The least represented crops are maize, pulses, and tomato, each contributing approximately 1–2% of the total observations. Overall, the distribution is highly uneven, with rice and wheat dominating the dataset, while several other crops appear much less frequently. This suggests that the dataset is skewed toward certain crops, which may influence the interpretation of patterns and results.
+
+
+### Crop Distribution by Region 
+
+```{r}
+ggplot(analysis_data, aes(x = Region, fill = Recommended_Crop)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  scale_fill_brewer(palette = "Set3") +
+  labs(
+    title = "Crop Distribution by Region",
+    x = "Region",
+    y = "Percentage",
+    fill = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The distribution of crops across regions shows very similar patterns, with no significant differences between Central, East, North, South, and West. Major crops such as rice and wheat maintain consistent proportions across all regions, while smaller crops remain low in every case. This suggests that geographic region alone does not strongly influence crop recommendations, and that other factors, such as climate and soil conditions, may play a more important role.
+
+
+### Environmental variables
+
+
+#### Temperature by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = Temperature, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#F4A261") +
+  labs(
+    title = "Temperature Distribution by Recommended Crop",
+    x = "Temperature",
+    y = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The boxplot shows the distribution of temperature (measured in degrees Celsius, °C) across different crops. It can be observed that crops such as Rice and Millet are associated with higher temperature ranges, typically between approximately 28°C and 35°C, indicating their preference for warmer climates. In contrast, Wheat is associated with lower temperatures, generally ranging from about 12°C to 20°C, suggesting that it grows better in cooler conditions. Other crops, such as Maize and Barley, fall within moderate temperature ranges, usually between 20°C and 30°C. Additionally, the presence of outliers indicates that some crops can experience extreme temperature conditions outside their typical range. Overall, this suggests that temperature plays an important role in crop recommendation and varies significantly across different crops.
+
+
+
+#### Rainfall by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = Rainfall, y = Recommended_Crop)) +
+  geom_boxplot(fill = "skyblue") +
+  labs(
+    title = "Rainfall Distribution by Recommended Crop",
+    x = "Rainfall",
+    y = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The boxplot shows the distribution of rainfall (measured in millimeters, mm) across different crops, revealing clear patterns in precipitation requirements. Crops such as rice and sugarcane are associated with higher rainfall, typically above 2000 mm, indicating a preference for wetter conditions. In contrast, crops like millet and cotton are associated with lower rainfall, suggesting adaptation to drier environments. Other crops, such as maize, barley, and potato, fall within moderate rainfall ranges. Additionally, the presence of outliers indicates that some crops can occur under extreme rainfall conditions, though such conditions are less common. Overall, rainfall appears to be a key factor influencing crop recommendations
+
+
+#### Seadon by Recommended Crop
+
+```{r}
+ggplot(analysis_data, aes(x = Season, fill = Recommended_Crop)) +
+  geom_bar(position = "dodge") +
+  scale_fill_manual(values = c(
+    "Barley" = "#F7A6A6",
+    "Cotton" = "#8EC9E8",
+    "Maize" = "#9ED99E",
+    "Millet" = "#C9A3D8",
+    "Potato" = "#F4C27A",
+    "Pulses" = "#E6E88A",
+    "Rice" = "#D8C292",
+    "Sugarcane" = "#F3A6C8",
+    "Tomato" = "#CFCFCF",
+    "Wheat" = "#B8D98A"
+  )) +
+  labs(
+    title = "Season by Recommended Crops",
+    x = "Season",
+    y = "Count",
+    fill = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+### Agronomic Variables
+
+
+####  Nitrogen (N) by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = N, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#A7C7E7") +
+  labs(
+    title = "Nitrogen (N) by Recommended Crop",
+    x = "Nitrogen (N)",
+    y = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The boxplot shows the distribution of nitrogen (N), measured in kilograms per hectare (kg/ha), across different crops. Crops such as sugarcane exhibit higher nitrogen requirements, typically ranging from approximately 100 to 130 kg/ha, indicating a high demand for soil nutrients. Rice and millet also exhibit relatively high and variable nitrogen levels, generally ranging from 60 to 120 kg/ha. In contrast, crops such as pulses, potatoes, and barley are associated with lower nitrogen levels, typically between 40 and 90 kg/ha, suggesting they can grow in less fertile soils. Additionally, the presence of outliers indicates that some crops may occur under extreme nutrient conditions. Overall, nitrogen appears to be an important factor influencing crop recommendations and varies considerably across crops.
+
+
+#### Phosphorus (P) by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = P, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#F6C85F") +
+  labs(
+    title = "Phosphorus (P) by Recommended Crop",
+    x = "Phosphorus (P) [kg/ha]",
+    y = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The boxplot shows the distribution of phosphorus (P), measured in kilograms per hectare (kg/ha), across different crops. Most crops exhibit similar phosphorus ranges, typically between approximately 25 and 70 kg/ha, indicating relatively consistent nutrient requirements. Crops such as maize, barley, and rice are associated with slightly higher phosphorus levels, whereas crops like cotton and sugarcane tend to have slightly lower levels. The limited variability and absence of extreme outliers suggest that phosphorus requirements are relatively stable across crops. Overall, phosphorus appears to be an important but less variable factor in crop recommendations.
+
+
+#### Potassium (K) by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = K, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#8FBC8F") +
+  labs(
+    title = "Potassium (K) by Recommended Crop",
+    x = "Potassium (K) [kg/ha]",
+    y = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The graph shows the distribution of Potassium (K) levels for each Recommended Crop. Overall, potassium levels are fairly similar across most crops, as the boxplots and medians fall within close ranges. This suggests that potassium alone does not clearly separate or determine which crop should be recommended. However, crops such as Cotton, Potato, Millet, Rice, and Sugarcane show slightly higher median potassium levels, meaning they may be associated with higher potassium availability. In conclusion, potassium is useful for assessing soil nutrient status, but it should be interpreted alongside other factors such as nitrogen, phosphorus, pH, temperature, and rainfall.
+
+
+#### Soil pH by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = Soil_pH, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#C2A27A") +
+  labs(
+    title = "Soil pH Distribution by Recommended Crop",
+    x = "Soil pH",
+    y = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The boxplot shows the distribution of soil pH across different crops. Soil pH appears to be an important factor in crop recommendations; however, it does not vary widely across crops. Most crops are associated with slightly acidic to neutral soil conditions, typically ranging between approximately 5.0 and 7.5. Wheat is associated with higher pH values, ranging from approximately 6.5 to 7.8, indicating that it grows well in neutral to slightly alkaline conditions. In contrast, crops such as tomato, cotton, potato, and sugarcane tend to be associated with lower pH values, suggesting a preference for more acidic soils. The relatively consistent spread of values and the limited presence of outliers indicate that soil pH remains fairly stable across different crops.
+
+
+### Geographic  variables
+
+####  Region by Recommended Crop 
+
+```{r}
+ggplot(analysis_data, aes(x = Region, fill = Recommended_Crop)) +
+  geom_bar(position = "dodge") +
+  scale_fill_manual(values = c(
+    "Barley" = "#F7A6A6",
+    "Cotton" = "#8EC9E8",
+    "Maize" = "#9ED99E",
+    "Millet" = "#C9A3D8",
+    "Potato" = "#F4C27A",
+    "Pulses" = "#E6E88A",
+    "Rice" = "#D8C292",
+    "Sugarcane" = "#F3A6C8",
+    "Tomato" = "#CFCFCF",
+    "Wheat" = "#B8D98A"
+  )) +
+  labs(
+    title = "Region by Recommended Crops ",
+    x = "Region",
+    y = "Count",
+    fill = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#### Altitud by Recommended Crop
+
+
+```{r}
+ggplot(analysis_data, aes(x = Altitude, y = Recommended_Crop)) +
+  geom_boxplot(fill = "#BFD7EA") +
+  labs(
+    title = "Altitude by Recommended Crop",
+    x = "Altitude",
+    y = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The graph shows the distribution of Altitude for each Recommended Crop. Overall, the altitude ranges are very similar across most crops, with many crops showing wide distributions from low to high elevations. This suggests that altitude alone does not strongly separate or determine the recommended crop in this dataset. Some crops, such as Wheat, Cotton, Millet, Rice, and Barley, have median values around the middle altitude range, while other crops like Tomato and Potato show slightly lower median altitudes. However, the overlap between crops is large, so altitude should be interpreted together with other variables such as temperature, rainfall, soil pH, and nutrients.
+
+
+Additional variables, including soil moisture, sunlight hours,irrigation type, and other agronomic factors, were also explored to assess their relationship with crop recommendations. However, these variables did not show significant variability across crops, as their distributions were relatively consistent. This suggests that, while they may play a supporting role in agricultural conditions, they do not strongly differentiate between crops in this dataset. For this reason, the analysis focuses on the variables that exhibited clearer patterns and stronger variation across crops( temperature, rainfall, nitrogen, and soil pH  ). 
+
+-General Interpretation. 
+
+This analysis aimed to identify patterns in how environmental, agronomic, and geographic factors influence crop recommendations. The results show that climate variables, particularly temperature (°C) and rainfall (mm), exhibit the greatest variation across crops. Crops such as rice and millet are associated with higher temperatures and rainfall, while crops like wheat are linked to cooler, drier conditions. This indicates that climate plays a major role in differentiating crop requirements.
+
+Nutrient variables, especially nitrogen (N) measured in kg/ha, also show significant variability between crops. Crops such as sugarcane and rice require higher nitrogen levels, while crops like pulses and potatoes have lower nutrient requirements. In contrast, phosphorus (P) and potassium (K) display less variation across crops, suggesting more consistent nutrient needs.
+
+Soil pH, although important, shows relatively low variability across crops, with most crops growing in slightly acidic to neutral conditions. Wheat tends to be associated with neutral to slightly alkaline soils, while other crops, such as tomato, cotton, and potato, are more associated with slightly acidic soils.
+
+Geographic factors such as region and season show relatively consistent crop distributions, indicating that while they influence crop recommendations, they do not create as strong differentiation as climate and nitrogen levels.
+
+Overall, the variables with the greatest fluctuation across crops are temperature, rainfall, and nitrogen, making them the most influential factors in crop recommendation. Other variables, such as soil pH, phosphorus, potassium, region, and season, play a supporting role with more stable patterns across crops.
+
+
+
+### Layer Analysis 
+
+The layered analysis focuses on the main crops: rice, wheat, millet, and sugarcane because they represent the largest share of the dataset. Focusing on these crops makes the visualization clearer and helps identify patterns without too much visual noise.
+
+
+#### Dataset "Top crops"
+
+```{r}
+top_crops_data <- analysis_data %>%
+  filter(Recommended_Crop %in% c("Rice", "Wheat", "Millet", "Sugarcane"))
+```
+
+
+# Temperature vs Rainfall Patterns by Crop and Region
+
+```{r}
+ggplot(
+  analysis_data %>% 
+    filter(Recommended_Crop %in% c("Rice", "Wheat", "Millet", "Sugarcane")),
+  aes(x = Temperature, y = Rainfall, color = Recommended_Crop)
+) +
+  geom_point(alpha = 0.6, size = 1.5) +
+  facet_wrap(~ Region) +
+  scale_color_manual(values = c(
+    "Rice" = "#FF3B30",
+    "Wheat" = "#FF9500",
+    "Millet" = "#32D74B",
+    "Sugarcane" = "#0A84FF"
+  )) +
+  labs(
+    title = "Temperature vs Rainfall Patterns by Crop and Region",
+    x = "Temperature (°C)",
+    y = "Rainfall (mm)",
+    color = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The layered analysis reveals clear patterns between temperature, rainfall, and crop type across all regions. Rice is associated with high rainfall and warm temperatures, while millet is found in hot and dry conditions. Wheat tends to appear in cooler environments, and sugarcane occupies moderate ranges of both temperature and rainfall. These patterns are consistent across regions, suggesting that climate plays a more important role than geographic location. Although some overlap exists among crops, the results show that crop recommendations are influenced by interactions among multiple environmental factors rather than by a single variable.
+
+
+# Nitrogen and Soil pH Patterns by Crop and Region
+
+```{r}
+ggplot(
+  analysis_data %>% 
+    filter(Recommended_Crop %in% c("Rice", "Wheat", "Millet", "Sugarcane")),
+  aes(x = N, y = Soil_pH, color = Recommended_Crop)
+) +
+  geom_point(alpha = 0.6, size = 1.5) +
+  facet_wrap(~ Region) +
+  scale_color_manual(values = c(
+    "Rice" = "#7B2CBF",       
+    "Wheat" = "#FF5DA2",      
+    "Millet" = "#7BE495",     
+    "Sugarcane" = "#FF8C00"   
+  )) +
+  labs(
+    title = "Nitrogen and Soil pH Patterns by Crop and Region",
+    x = "Nitrogen (N) [kg/ha]",
+    y = "Soil pH",
+    color = "Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The layered scatter plot shows the relationship between nitrogen (N), measured in kg/ha, and soil pH for the main crops across different regions. Overall, the graph does not show a strong separation between crops or regions. The points for rice, wheat, millet, and sugarcane overlap extensively within similar nitrogen and pH ranges, suggesting that nitrogen and soil pH alone do not clearly differentiate among crop recommendations.
+
+Across all regions, the patterns appear very similar, meaning that region does not create a big difference in the relationship between nitrogen and soil pH. Most observations fall within a soil pH range of approximately 4.5 to 8.5 and nitrogen values from about 20 to 160 kg/ha. Although sugarcane occurs at higher nitrogen levels and wheat at higher pH values, the overlap remains substantial.
+This suggests that crop recommendation is influenced by multiple interacting factors rather than only nitrogen, soil pH, or region. Therefore, climate variables such as temperature and rainfall may provide clearer patterns when combined with crop type and region.
+
+
+
+### Verification Step 
+
+A Random Forest variable importance analysis was added as an extra verification step. The goal was to confirm whether the variables identified in the previous analysis, such as temperature, rainfall, soil pH, and nitrogen, were also important when analyzed together. This helps support the reliability of the patterns found earlier in the project.
+
+```{r}
+# Convert categorical variables to factors in the original dataset
+data <- data %>%
+  mutate(
+    Soil_Type = as.factor(Soil_Type),
+    Region = as.factor(Region),
+    Season = as.factor(Season),
+    Irrigation_Type = as.factor(Irrigation_Type),
+    Previous_Crop = as.factor(Previous_Crop),
+    Recommended_Crop = as.factor(Recommended_Crop)
+  )
+
+# Build Random Forest model using the original dataset
+rf_model <- randomForest(
+  Recommended_Crop ~ Temperature + Rainfall + Soil_pH + N + P + K +
+    Soil_Moisture + Humidity + Sunlight_Hours + Wind_Speed +
+    Region + Season + Soil_Type + Irrigation_Type + Previous_Crop,
+  data = data,
+  importance = TRUE,
+  ntree = 500
+)
+
+# Show model summary
+print(rf_model)
+
+# Variable importance plot
+varImpPlot(rf_model)
+
+```
+
+The Random Forest variable-importance plot indicates that temperature, rainfall, soil pH, and nitrogen (N) are the most important variables for predicting crop recommendations. These results support the patterns observed in the statistical analysis, in which temperature and rainfall showed clear differences among crops, while soil pH and nitrogen also contributed to crop separation. In contrast, variables such as region, humidity, phosphorus, potassium, sunlight hours, and irrigation type were less important, suggesting they play a weaker role in differentiating crop recommendations in this dataset.
+
+
+### Soil type By Variables 
+
+I decided to compare Soil Type with all the other variables because soil type alone may not fully explain why a crop is recommended. By comparing it with environmental factors, nutrients, soil pH, moisture, and regional conditions, we can better understand whether soil type works together with other variables to influence crop recommendations. This helps us avoid overvaluing soil type in isolation and provides a more complete view of the factors involved in agricultural decision-making.
+
+#### Dataset
+```{r}
+soil_analysis_data <- data %>%
+  select(
+    Soil_Type,
+    N, P, K,
+    Soil_pH,
+    Soil_Moisture,
+    Region,
+    Altitude
+  ) %>%
+  drop_na(Soil_Type)
+```
+
+
+#### Soil type by Notrogen (N)
+
+```{r}
+ggplot(soil_analysis_data, aes(x = N, y = Soil_Type)) +
+  geom_boxplot(fill = "#A7C7E7") +
+  labs(
+    title = "Nitrogen (N) by Soil Type",
+    x = "Nitrogen (N) [kg/ha]",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#### Soil type by phosphorus
+
+```{r}
+ggplot(soil_analysis_data, aes(x = P, y = Soil_Type)) +
+  geom_boxplot(fill = "#F6C85F") +
+  labs(
+    title = "Phosphorus (P) by Soil Type",
+    x = "Phosphorus (P) [kg/ha]",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#### Soil type by potasio (k)
+
+```{r}
+ggplot(soil_analysis_data, aes(x = K, y = Soil_Type)) +
+  geom_boxplot(fill = "#8FBC8F") +
+  labs(
+    title = "Potassium (K) by Soil Type",
+    x = "Potassium (K) [kg/ha]",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+#### Soil type by soil pH
+
+```{r}
+ggplot(soil_analysis_data, aes(x = Soil_pH, y = Soil_Type)) +
+  geom_boxplot(fill = "#C2A27A") +
+  labs(
+    title = "Soil pH by Soil Type",
+    x = "Soil pH",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+# Soil type by Soil Moisture
+
+```{r}
+ggplot(soil_analysis_data, aes(x = Soil_Moisture, y = Soil_Type)) +
+  geom_boxplot(fill = "#9AD0C2") +
+  labs(
+    title = "Soil Moisture by Soil Type",
+    x = "Soil Moisture (%)",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+# Type soil by Region
+
+```{r}
+ggplot(soil_analysis_data, aes(x = Region, fill = Soil_Type)) +
+  geom_bar(position = "fill") +
+  scale_fill_brewer(palette = "Pastel2") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Soil Type by Region",
+    x = "Region",
+    y = "Percentage",
+    fill = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+
+# Soil type by Altitude 
+
+```{r}
+ggplot(soil_analysis_data, aes(x = Altitude, y = Soil_Type)) +
+  geom_boxplot(fill = "#BFD7EA") +
+  labs(
+    title = "Altitude by Soil Type",
+    x = "Altitude (m.a.s.l.)",
+    y = "Soil Type"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The box plots comparing soil variables by soil type show no major visual differences among Clay, Loamy, Sandy, and Silt soils. Nutrient levels such as nitrogen, phosphorus, and potassium have similar medians and overlapping ranges across soil types. Soil pH, soil moisture, and altitude also show considerable overlap, suggesting that soil type alone does not strongly separate these variables in the dataset. Additionally, the regional distribution of soil types appears very similar across regions. Overall, this indicates that soil type may not be a strong differentiating factor on its own, and that crop recommendations are likely influenced by a combination of soil, climate, and geographic variables rather than soil type alone.
+
+
+### Flow from Previous Crop to Recommended Crop
+
+I decided to analyze crop rotation because the previous crop can influence soil conditions, nutrient availability, and the suitability of the next crop. By analyzing the flow from the previous crop to the recommended crop, we can identify patterns in how one crop may lead to a recommendation for another. This helps us understand that crop recommendations are based not only on climate or soil variables but also on past planting decisions.
+
+```{r, warning=FALSE, fig.width=14, fig.height=10}
+library(dplyr)
+library(ggplot2)
+library(ggalluvial)
+library(scales)
+
+flow <- data %>%
+  count(Previous_Crop, Recommended_Crop) %>%
+  group_by(Previous_Crop) %>%
+  mutate(pct = n / sum(n)) %>%
+  ungroup()
+
+ggplot(
+  flow,
+  aes(
+    axis1 = Previous_Crop,
+    axis2 = Recommended_Crop,
+    y = pct
+  )
+) +
+  geom_alluvium(
+    aes(fill = Recommended_Crop),
+    width = 1/12,
+    alpha = 0.85,
+    color = "white",
+    linewidth = 0.2
+  ) +
+  geom_stratum(
+    width = 1/12,
+    fill = "grey90",
+    color = "grey40"
+  ) +
+  geom_text(
+    stat = "stratum",
+    aes(label = after_stat(stratum)),
+    size = 3
+  ) +
+  scale_x_discrete(
+    limits = c("Previous Crop", "Recommended Crop"),
+    expand = c(.15, .05)
+  ) +
+  scale_y_continuous(labels = percent_format()) +
+  theme_minimal() +
+  labs(
+    title = "Flow from Previous Crop to Recommended Crop",
+    subtitle = "Percent breakdown within each previous crop category",
+    y = "Percent of Rows",
+    x = NULL,
+    fill = "Recommended Crop"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+```
+
+To better understand the story behind crop rotation, this section analyzes the relationship between the previous crop and the recommended crop. Instead of only identifying which transitions occur most often, the goal is to explore why some changes occur by linking crop transitions to environmental and soil conditions, such as temperature, rainfall, soil pH, and nutrient availability.
+
+
+#### For each Previous_Crop, what are the top 3 most common Recommended_Crop outcomes?
+
+```{r}
+rotation_flow_summary <- data %>%
+  count(Previous_Crop, Recommended_Crop) %>%
+  group_by(Previous_Crop) %>%
+  mutate(
+    pct = n / sum(n),
+    percent = scales::percent(pct, accuracy = 0.1)
+  ) %>%
+  arrange(desc(pct)) %>%
+  slice_head(n = 3) %>%
+  ungroup() %>%
+  arrange(desc(pct))
+
+rotation_flow_summary
+```
+
+This table shows the most common transitions from the previous crop to the recommended crop. The strongest pattern is that Rice is frequently recommended after several previous crops, including Cotton, Vegetables, Maize, Pulses, and Wheat, with percentages ranging from 35% to 38%. Wheat also appears as a recommended crop, but with lower percentages around 25%. Overall, this suggests that Rice is the most common recommendation in the main crop rotation patterns shown in the table.
+
+
+```{r}
+rotation_reasons_summary <- data %>%
+  group_by(Previous_Crop, Recommended_Crop) %>%
+  summarise(
+    count = n(),
+    avg_temperature = mean(Temperature, na.rm = TRUE),
+    avg_rainfall = mean(Rainfall, na.rm = TRUE),
+    avg_soil_pH = mean(Soil_pH, na.rm = TRUE),
+    avg_N = mean(N, na.rm = TRUE),
+    avg_soil_moisture = mean(Soil_Moisture, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(count)) %>%
+  slice_head(n = 10)
+
+rotation_reasons_summary
+```
+
+This table summarizes the main crop rotation transitions and the average conditions associated with each one. The results show that transitions leading to Rice are the most frequent and are linked to higher average temperatures, higher rainfall, slightly acidic soil pH, and high nitrogen levels. In contrast, transitions leading to Wheat occur less often and are associated with lower temperatures, lower rainfall, and a soil pH closer to neutral. Overall, this suggests that crop rotation patterns are connected to environmental and soil conditions, not just to the previous crop.
+
+```{r}
+# 1. Use the table you already created
+top_rotation_reasons <- rotation_reasons_summary %>%
+  mutate(
+    Transition = paste(Previous_Crop, "→", Recommended_Crop)
+  )
+
+# 2. Graph 1: Most common crop transitions
+ggplot(top_rotation_reasons, aes(x = reorder(Transition, count), y = count, fill = Recommended_Crop)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c(
+    "Rice" = "#A8D5BA",
+    "Wheat" = "#F6C85F"
+  )) +
+  labs(
+    title = "Top Crop Transitions by Frequency",
+    x = "Transition",
+    y = "Count",
+    fill = "Recommended Crop"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+This graph shows the most frequent crop transitions from Previous Crop to Recommended Crop. The green bars represent transitions where the recommended crop is Rice, and the yellow bars represent transitions where the recommended crop is Wheat. The main pattern is that Rice is recommended more often than Wheat in the top transitions. The most frequent transition is Cotton → Rice, followed closely by Rice → Rice, Vegetables → Rice, and other transitions that also lead to Rice. Wheat appears in fewer top transitions and with lower counts, such as Wheat → Wheat, Pulses → Wheat, Cotton → Wheat, and Maize → Wheat. Overall, this graph suggests that Rice is the dominant recommended crop in the main rotation patterns, while Wheat is also recommended but less frequently.
+
+```{r}
+
+# 3. Prepare data for environmental comparison
+top_rotation_reasons_long <- top_rotation_reasons %>%
+  select(
+    Transition,
+    avg_temperature,
+    avg_rainfall,
+    avg_soil_pH,
+    avg_N,
+    avg_soil_moisture
+  ) %>%
+  pivot_longer(
+    cols = -Transition,
+    names_to = "Variable",
+    values_to = "Value"
+  )
+
+# 4. Graph 2: Environmental and soil conditions by transition
+ggplot(top_rotation_reasons_long, aes(x = reorder(Transition, Value), y = Value)) +
+  geom_col(fill = "#6BAA75") +
+  coord_flip() +
+  facet_wrap(~ Variable, scales = "free_x") +
+  labs(
+    title = "Environmental and Soil Conditions for Main Crop Transitions",
+    x = "Transition",
+    y = "Average Value"
+  ) +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+These graphs compare the average environmental and soil conditions for the main crop transitions. Each small chart shows one variable: nitrogen, rainfall, soil moisture, soil pH, and temperature.
+
+The main pattern is that transitions leading to Rice are associated with higher rainfall and higher temperature, around 29–30°C. They also have a slightly lower soil pH, around 6.4–6.5, suggesting slightly more acidic conditions. In contrast, transitions leading to Wheat show lower rainfall and lower temperature, around 16–17°C, with a soil pH closer to 7, which is more neutral.
+
+Overall, these graphs show that crop rotation recommendations are connected to environmental conditions. Rice transitions appear to fit warmer, wetter conditions, while Wheat transitions fit cooler, drier conditions.
+
+
+### T-test
+We will perform the t-test using the two variables that exhibited the greatest variability and the two crops with the widest distribution
+
+```{r}
+# T-test 1: Temperature between Rice and Wheat
+
+t_test_temperature <- analysis_data %>%
+  filter(Recommended_Crop %in% c("Rice", "Wheat")) %>%
+  t.test(Temperature ~ Recommended_Crop, data = .)
+
+t_test_temperature
+
+
+# T-test 2: Rainfall between Rice and Wheat
+
+t_test_rainfall <- analysis_data %>%
+  filter(Recommended_Crop %in% c("Rice", "Wheat")) %>%
+  t.test(Rainfall ~ Recommended_Crop, data = .)
+
+t_test_rainfall
+```
+#### T-test 1: Temperature between Rice and Wheat
+
+Hypotheses:
+
+H0: There is no significant difference in average temperature between Rice and Wheat.
+H1: There is a significant difference in average temperature between Rice and Wheat.
+
+
+Interpretation:
+
+For Temperature, the p-value is p-value < 2.2e-16
+
+Since this p-value is much smaller than 0.05, reject the null hypothesis. This means that there is a statistically significant difference in the average temperature between Rice and Wheat.
+
+The average temperature for Rice is 29.76°C, while that for Wheat is 16.43°C. This shows that Rice is associated with much warmer conditions than Wheat. The confidence interval also supports this result because the difference between the two means is positive and does not include zero.
+
+In conclusion, temperature appears to be an important environmental factor in distinguishing between Rice and Wheat recommendations
+
+
+# T-test 2: Rainfall between Rice and Wheat
+
+Hypotheses:
+
+H0: There is no significant difference in average rainfall between Rice and Wheat.
+H1: There is a significant difference in average rainfall between Rice and Wheat.
+
+Interpretation:
+
+For Rainfall, the p-value is also is p-value < 2.2e-16
+
+The p-value is much smaller than 0.05; reject the null hypothesis. This means that there is a statistically significant difference in the average rainfall between Rice and Wheat.
+
+The average rainfall for Rice is 2198.29 mm, while the average rainfall for Wheat is 1534.88 mm. This indicates that Rice is associated with much wetter conditions than Wheat. The confidence interval indicates that the difference in rainfall is large and does not include zero, supporting the conclusion that the two crops have different rainfall conditions.
+
+In conclusion, rainfall is also an important environmental factor, and Rice recommendations are linked to higher rainfall compared to Wheat.
+
+
+```{r}
+# T-test 3: Soil pH between Rice and Wheat
+
+t_test_soil_ph <- analysis_data %>%
+  filter(Recommended_Crop %in% c("Rice", "Wheat")) %>%
+  t.test(Soil_pH ~ Recommended_Crop, data = .)
+
+t_test_soil_ph
+
+
+# T-test 4: Nitrogen between Rice and Wheat
+
+t_test_nitrogen <- analysis_data %>%
+  filter(Recommended_Crop %in% c("Rice", "Wheat")) %>%
+  t.test(N~ Recommended_Crop, data = .)
+
+t_test_nitrogen
+```
+
+# T-test 3: Soil pH between Rice and Wheat
+
+Hypotheses:
+
+H0: There is no significant difference in average soil pH between Rice and Wheat.
+H1: There is a significant difference in average soil pH between Rice and Wheat.
+
+Interpretation:
+
+For Soil pH, the p-value is p-value < 2.2e-16
+
+Since this p-value is much smaller than 0.05, reject the null hypothesis. This means that there is a statistically significant difference in the average soil pH between Rice and Wheat.
+
+The average soil pH for Rice is 6.47, while the average soil pH for Wheat is 7.03. This shows that Rice is associated with slightly more acidic soil conditions, while Wheat is associated with soil conditions closer to neutral.
+
+The confidence interval is negative, ranging from approximately -0.61 to -0.50, indicating that the average pH for Rice is lower than that for Wheat. Because this interval does not include zero, it supports the conclusion that the difference is statistically significant.
+
+In conclusion, soil pH appears to be an important factor in distinguishing Rice and Wheat recommendations.
+
+
+# T-test 4: Nitrogen between Rice and Wheat
+
+Hypotheses:
+
+H0: There is no significant difference in average nitrogen levels between Rice and Wheat.
+H1: There is a significant difference in average nitrogen levels between Rice and Wheat.
+
+Interpretation:
+
+For Nitrogen (N), the p-value is p-value = 0.00464
+
+The p-value is smaller than 0.05; reject the null hypothesis. This means that there is a statistically significant difference in the average nitrogen level between Rice and Wheat.
+
+The average nitrogen level for Rice is 89.69 kg/ha, while for Wheat it is 86.75 kg/ha. This shows that Rice is associated with slightly higher nitrogen levels than Wheat.
+
+The confidence interval ranges from approximately 0.91 to 4.98 kg/ha, indicating that Rice has, on average, about 0.91 to 4.98 kg/ha more nitrogen than Wheat. Since the interval does not include zero, the difference is statistically significant.
+
+In conclusion, nitrogen also shows a significant difference between Rice and Wheat, but the difference is smaller than those observed in temperature, rainfall, and soil pH.
+
+
+## Conclusions 
+
+-The results suggest that no single variable fully explains crop selection. Rather, the recommendation depends on how the climate, soil conditions, nutrients, and the previous crop interact.
+
+-One of the most important findings was that climatic variables, especially temperature and precipitation, differed markedly among crops. For example, rice was associated with higher average temperatures and greater levels of precipitation, while wheat was associated with lower temperatures and less precipitation. This pattern was also confirmed by t-tests, in which p-values were less than 0.05. This allowed us to reject the null hypothesis and conclude that there are statistically significant differences between rice and wheat with respect to temperature and precipitation.
+
+-Another important result came from the crop rotation analysis, which explored the relationship between the previous crop and the recommended crop. The transitions between crops showed interesting patterns, as certain recommendations appear more frequently after specific previous crops. This is relevant because crop rotation can help maintain soil fertility, optimize nutrient use, and reduce problems associated with soil depletion. By linking these transitions with variables such as temperature, precipitation, soil pH, and NPK levels, it was possible to identify environmental and soil factors that support some recommendations.
+
+-The analysis of the box plots—based on soil type (clay, loamy, sandy, and silt) and other study variables—suggests that soil type alone does not allow for clear differentiation among these variables. This indicates that soil type may not, in itself, be a significant differentiating factor, and that cultivation recommendations are likely influenced by a combination of edaphic, climatic, and geographic variables, rather than solely by soil type.
+
+-The t-test results also show statistically significant differences between rice and wheat in two important agronomic factors: soil pH and nitrogen content. Regarding pH, rice was more commonly associated with slightly acidic soils, while wheat was linked to soils with higher pH or closer to neutral-alkaline conditions. This suggests that soil pH may influence recommendations for these crops.
+
+-Regarding nitrogen, the test also showed a significant difference between the two crops. Rice exhibited slightly higher average nitrogen levels than wheat, indicating that this nutrient may be another relevant factor in determining which crop is best suited to certain soil conditions. Taken together, these results demonstrate that agronomic soil characteristics, especially pH and nitrogen, help explain why different crops are recommended under different soil conditions.
+
+-Overall, the results confirm that multiple interrelated factors influence crop recommendations. Temperature, precipitation, soil pH, nutrients such as nitrogen, and the previous crop's history all help explain why a specific crop might be recommended. Furthermore, the statistical results reinforce the analysis by showing that some of the differences observed in the graphs are statistically significant.
+
+-This project demonstrates how R can be used to analyze agricultural data and identify key patterns that support better crop selection decisions. The analysis is relevant to precision agriculture because it shows that data can help match each crop to the most suitable environmental, soil, and geographical conditions. This type of analysis can be useful for farmers, researchers, and agricultural planners, as it enables more informed decision-making, improved productivity, and more efficient use of resources.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
